@@ -42,6 +42,35 @@ Rename-Item -LiteralPath "$root\cloudflared.exe" -NewName 'cloudflared.test-disa
 $port = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,8000)
 $port.Start()
 try {
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--autoplay-policy=no-user-gesture-required --use-fake-device-for-media-stream --use-fake-ui-for-media-stream'
+    $env:DUBMATE_TEST_REPORT = "$env:RUNNER_TEMP\recording.json"
+    $engine = "$root\resources\app.py"
+    $probe = @'
+@app.post("/verification-probe")
+async def verification_probe(body: dict):
+    import os, json, pathlib
+    path = pathlib.Path(os.environ["DUBMATE_TEST_REPORT"])
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body))
+    tmp.replace(path)
+    return {"ok": True}
+
+'@
+    $source = Get-Content $engine -Raw
+    Set-Content $engine ($source.Replace('@app.get("/health")', $probe + "`n@app.get(`"/health`")"))
+    Add-Content "$root\resources\static\js\app.js" "`n;"
+    Get-Content scripts/record-invite.js -Raw | Add-Content "$root\resources\static\js\app.js"
+    function Wait-Report([string]$stage) {
+        for ($i=0; $i -lt 180; $i++) {
+            if (Test-Path $env:DUBMATE_TEST_REPORT) {
+                $record = Get-Content $env:DUBMATE_TEST_REPORT -Raw | ConvertFrom-Json
+                if ($record.stage -eq 'error') { throw $record.error }
+                if ($record.stage -eq $stage) { return $record }
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        throw "No $stage report"
+    }
     Start-Process -FilePath 'dubmate://join/DUB-1234' -WindowStyle Hidden
     for ($i=0; $i -lt 90; $i++) {
         Start-Sleep -Seconds 1
@@ -56,6 +85,16 @@ try {
     $second = Start-Process $exe -ArgumentList 'dubmate://join/invalid?url=foreign' -WindowStyle Hidden -PassThru
     if (!$second.WaitForExit(15000) -or $studio[0].HasExited) { throw 'Single instance check failed' }
     Write-Host 'PASS second invocation kept original process'
+    $active = Wait-Report 'recording'
+    if ($active.before -lt 2) { throw 'No recording before invite' }
+    Start-Process -FilePath 'dubmate://join/DUB-9999' -WindowStyle Hidden
+    Start-Sleep -Seconds 1
+    if ($studio[0].HasExited -or @(Get-Process dubmate-studio).Count -ne 1) { throw 'Studio replaced' }
+    $result = Wait-Report 'complete'
+    Write-Host "Recording measurements $($result | ConvertTo-Json -Compress)"
+    if ($result.code -ne 'DUB-1234' -or $result.state -ne 'recording' -or $result.after -le $result.before -or
+        $result.gaps -ne 0 -or [math]::Abs($result.elapsed-$result.duration) -gt 0.5) { throw 'Recording interrupted' }
+    Write-Host 'PASS recording through second invitation'
 } finally {
     $port.Stop()
     foreach ($process in (Get-Process dubmate-studio -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {
