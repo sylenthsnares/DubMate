@@ -33,8 +33,9 @@ try {
   tunnel.stdout.on('data',chunk=>{log+=chunk;});
   for (let i=0;i<60&&!origin;i++) {
     await delay(500);
-    origin=log.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0];
+    origin=log.match(/https:\/\/[a-z0-9]+(?:-[a-z0-9]+){2,}\.trycloudflare\.com/i)?.[0];
   }
+  console.log('Tunnel hostnames', [...new Set(log.match(/https:\/\/[a-z0-9.-]+/ig))]);
   if(!origin) console.log('Tunnel error',tunnel.exitCode,log.slice(-500));
   assert.ok(origin,'No temporary HTTPS endpoint');
   const created=await worker.fetch(new Request(origin+'/rooms/create',{method:'POST',
@@ -52,7 +53,9 @@ try {
         console.log('DNS error',e.code);
         const lookup=await fetch('https://cloudflare-dns.com/dns-query?type=A&name='+hostname,
           {headers:{accept:'application/dns-json'},signal:AbortSignal.timeout(6000)});
-        ip=(await lookup.json()).Answer?.find(row=>row.type===1)?.data;
+        const reply=await lookup.json();
+        console.log('DNS status',reply.Status, reply.Answer?.length);
+        ip=reply.Answer?.find(row=>row.type===1)?.data;
         if(!ip) throw e;
       }
     }
@@ -65,7 +68,7 @@ try {
     });
   };
   let page;
-  for(let i=0;i<18;i++) {
+  for(let i=0;i<60;i++) {
     page=await get('/join/'+code).catch(e=>{console.log('HTTPS error',e.code,e.name);ip=undefined;return null});
     if(page) console.log('HTTPS status',page.status);
     if(page?.ok) break;
