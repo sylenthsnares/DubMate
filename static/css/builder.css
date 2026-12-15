@@ -150,6 +150,7 @@ div.builder-step.completed .step-num {
 .url-import-missing-details summary:focus-visible,
 .builder-line-row:focus-visible,
 .cue-char-select:focus-visible,
+.cue-review:focus-visible,
 .cue-char-input:focus-visible,
 .chip-name-input:focus-visible,
 button.builder-step:focus-visible,
@@ -1915,7 +1916,7 @@ body.resizing-timeline * {
   font-weight: 600;
   cursor: pointer;
 }
-.cue-review:hover, .cue-review:focus-visible { text-decoration: underline; }
+.cue-review:hover { text-decoration: underline; }
 
 .cue-nonverbal-badge {
   flex-shrink: 0;
