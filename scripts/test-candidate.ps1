@@ -37,6 +37,12 @@ Write-Host 'PASS installed sources and bundled tools'
 & "$root\resources\python-runtime\python.exe" scripts/verify_staged_media.py --ffmpeg "$root\ffmpeg.exe"
 if ($LASTEXITCODE -ne 0) { throw 'Packaged media check failed' }
 if (Test-Path "$data\packbuilder.optin") { throw 'Unexpected AI download' }
+$linkFile = "$env:RUNNER_TEMP\invitation.txt"
+node --experimental-strip-types scripts/verify-invite-https.mjs "$root\cloudflared.exe" $linkFile
+if ($LASTEXITCODE -ne 0) { throw 'HTTPS invitation probe failed' }
+$uri = Get-Content $linkFile -Raw
+if ($uri -cnotmatch '^dubmate://join/DUB-[A-F0-9]{8}$') { throw 'Unexpected protocol link' }
+$code = $uri.Split('/')[-1]
 # No public tunnel for test traffic. Restore the packaged sidecar before reinstalling.
 Rename-Item -LiteralPath "$root\cloudflared.exe" -NewName 'cloudflared.test-disabled'
 $port = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,8000)
@@ -59,7 +65,7 @@ async def verification_probe(body: dict):
     $source = Get-Content $engine -Raw
     Set-Content $engine ($source.Replace('@app.get("/health")', $probe + "`n@app.get(`"/health`")"))
     Add-Content "$root\resources\static\js\app.js" "`n;"
-    Get-Content scripts/record-invite.js -Raw | Add-Content "$root\resources\static\js\app.js"
+    (Get-Content scripts/record-invite.js -Raw).Replace('DUB-1234',$code) | Add-Content "$root\resources\static\js\app.js"
     function Wait-Report([string]$stage) {
         for ($i=0; $i -lt 180; $i++) {
             if (Test-Path $env:DUBMATE_TEST_REPORT) {
@@ -71,7 +77,7 @@ async def verification_probe(body: dict):
         }
         throw "No $stage report"
     }
-    Start-Process -FilePath 'dubmate://join/DUB-1234' -WindowStyle Hidden
+    Start-Process -FilePath $uri -WindowStyle Hidden
     for ($i=0; $i -lt 90; $i++) {
         Start-Sleep -Seconds 1
         try { $health = Invoke-RestMethod http://127.0.0.1:8001/health -TimeoutSec 2 } catch { continue }
@@ -92,7 +98,7 @@ async def verification_probe(body: dict):
     if ($studio[0].HasExited -or @(Get-Process dubmate-studio).Count -ne 1) { throw 'Studio replaced' }
     $result = Wait-Report 'complete'
     Write-Host "Recording measurements $($result | ConvertTo-Json -Compress)"
-    if ($result.code -ne 'DUB-1234' -or $result.state -ne 'recording' -or $result.after -le $result.before -or
+    if ($result.code -ne $code -or $result.state -ne 'recording' -or $result.after -le $result.before -or
         $result.gaps -ne 0 -or [math]::Abs($result.elapsed-$result.duration) -gt 0.5) { throw 'Recording interrupted' }
     Write-Host 'PASS recording through second invitation'
 } finally {
