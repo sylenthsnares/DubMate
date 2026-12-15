@@ -38,8 +38,17 @@ Write-Host 'PASS installed sources and bundled tools'
 if ($LASTEXITCODE -ne 0) { throw 'Packaged media check failed' }
 if (Test-Path "$data\packbuilder.optin") { throw 'Unexpected AI download' }
 $linkFile = "$env:RUNNER_TEMP\invitation.txt"
-node --experimental-strip-types scripts/verify-invite-https.mjs "$root\cloudflared.exe" $linkFile
-if ($LASTEXITCODE -ne 0) { throw 'HTTPS invitation probe failed' }
+$rsa=[Security.Cryptography.RSA]::Create(2048)
+$req=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=DubMate Local Test',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$san=[Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+$san.AddDnsName("dubmate.bkaproductions.com")
+$san.AddDnsName("synthetic.trycloudflare.com")
+$req.CertificateExtensions.Add($san.Build())
+$cert=$req.CreateSelfSigned([datetimeoffset]::Now.AddMinutes(-1),[datetimeoffset]::Now.AddHours(1))
+Set-Content "$env:RUNNER_TEMP\probe.crt" $cert.ExportCertificatePem()
+Set-Content "$env:RUNNER_TEMP\probe.key" $rsa.ExportPkcs8PrivateKeyPem()
+node --experimental-strip-types scripts/verify-invite-https.mjs "$env:RUNNER_TEMP\probe" $linkFile
+if ($LASTEXITCODE -ne 0) { throw 'Isolated HTTPS invitation probe failed' }
 $uri = Get-Content $linkFile -Raw
 if ($uri -cnotmatch '^dubmate://join/DUB-[A-F0-9]{8}$') { throw 'Unexpected protocol link' }
 $code = $uri.Split('/')[-1]
