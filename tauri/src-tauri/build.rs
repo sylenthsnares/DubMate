@@ -11,6 +11,7 @@ fn main() {
     // has to name its own commands (capabilities/default.json).
     let manifest = tauri_build::AppManifest::new().commands(&[
         "get_engine_port",
+        "take_invite",
         "get_last_failure",
         "get_file_move",
         "trigger_start_sidecars",

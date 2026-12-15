@@ -54,7 +54,7 @@ function fakeRoom() {
  * `remoteRooms` maps room code -> tunnel_url for the registry stub; `devices`
  * is what enumerateDevices() lists.
  */
-async function boot(url, { storage = {}, hostVersion = "1.2.0", homeVersion = "1.2.0", remoteRooms = {}, devices = [] } = {}) {
+async function boot(url, { storage = {}, hostVersion = "1.2.0", homeVersion = "1.2.0", remoteRooms = {}, devices = [], invite } = {}) {
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (err) => {
     if (!/not implemented/i.test(String(err && err.message))) console.error(err);
@@ -68,6 +68,9 @@ async function boot(url, { storage = {}, hostVersion = "1.2.0", homeVersion = "1
     },
   });
   const w = dom.window;
+  let deliver;
+  if (invite) w.__TAURI__ = { core: { invoke: async (cmd) =>
+    cmd === 'take_invite' ? new Promise(resolve => { deliver = resolve; }) : null } };
   w.requestAnimationFrame = (cb) => setTimeout(cb, 0);
   w.cancelAnimationFrame = (id) => clearTimeout(id);
   w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -124,6 +127,10 @@ async function boot(url, { storage = {}, hostVersion = "1.2.0", homeVersion = "1
   if (!app) fail(`studio did not boot at ${url}`);
   const navigations = [];
   app.navigateTo = (target) => navigations.push(target);
+  if (invite) {
+    deliver(invite);
+    await tick();
+  }
   // The join card for link guests (there is no join modal any more).
   const modal = { get shown() { return app.currentView === "join"; } };
   if (w.document.getElementById("modal-join-room")) fail("the join modal is still in the page");
@@ -136,6 +143,22 @@ async function boot(url, { storage = {}, hostVersion = "1.2.0", homeVersion = "1
 const joinedDirectly = (fetches) => fetches.includes(`/api/rooms/${ROOM}`);
 
 (async () => {
+  {
+    const { w, navigations } = await boot(HOME + '/', {
+      invite: ROOM, remoteRooms: { [ROOM]: TUNNEL },
+      storage: { dubmate_user: JSON.stringify({ id: "u_home", name: "Ana", color: "#123abc" }) },
+    });
+    const destination = new URL(navigations[0]);
+    if (destination.origin !== TUNNEL || destination.searchParams.get('room') !== ROOM ||
+        !destination.hash.startsWith('#dm=')) fail('desktop invite handoff');
+    w.close();
+  }
+  {
+    const { w, navigations } = await boot(HOME + '/', { invite: ROOM });
+    if (navigations.length || w.document.getElementById('input-room-code').value !== ROOM)
+      fail('new guest should be asked for a name with code preserved');
+    w.close();
+  }
   // 1. Round trip: the member's own DubMate builds the handoff, the host's page applies it.
   let handoffUrl;
   {

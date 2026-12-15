@@ -1589,6 +1589,21 @@ class DubMateApp {
     const roomParam = params.get('room');
     const leftParam = params.get('left');
     const selectPackParam = params.get('select_pack');
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke && window.location.hostname === '127.0.0.1' && !roomParam) {
+      // Older installations can run a newer studio bundle without the command.
+      let code;
+      try {
+        code = await invoke('take_invite');
+      } catch {
+        // Studio 2.0 has no invite inbox.
+      }
+      if (typeof code === 'string' && /^[A-Z0-9-]{3,16}$/.test(code)) {
+        this.showView('landing');
+        document.getElementById('input-room-code').value = code;
+        return this.joinRoomFromInput(document.getElementById('form-join-room'));
+      }
+    }
     if (roomParam && this.joinHandoff) {
       // Joined from the member's own DubMate, where they already gave their name.
       this.warnOnVersionMismatch();

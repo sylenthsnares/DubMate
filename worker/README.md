@@ -4,6 +4,18 @@ Ephemeral room-code registry backed by Workers KV, served at `dubmate.bkaproduct
 Desktop and web clients register a room code mapped to their Cloudflare tunnel URL; other
 clients resolve the code to join.
 
+## Desktop invitations for v2.1
+
+Browser visits to an active `/join/CODE` try `dubmate://join/CODE` once.
+The browser may require clicking **Open in DubMate Studio**. **Join in browser**
+uses `/rooms/CODE/resolve` to reach the host directly. JSON clients still receive
+the registry entry. Invalid or expired rooms never trigger the desktop app.
+
+Test with the new installer before deploying the Worker. The Windows installer
+registers the protocol, so updating only the Python and web bundle is insufficient.
+Verify opening with Studio closed, accepting and declining a second invite during
+a session, a first-time user entering a name, and browser joining without Studio.
+
 ## Project-local Cloudflare login
 
 Wrangler normally stores its OAuth token machine-wide, so `wrangler login` here would

@@ -25,6 +25,9 @@
       "csp": null
     }
   },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["dubmate"] } }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis", "app", "dmg"],

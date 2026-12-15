@@ -159,6 +159,30 @@ function errorHtml(message: string): Response {
   });
 }
 
+function invitePage(code: string): Response {
+  // The only dynamic value comes from a validated registry key.
+  const link = `dubmate://join/${code}`;
+  return new Response(`<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join ${code} · DubMate Studio</title>
+<style>
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#141416;color:#faf8f5;font:16px/1.5 system-ui,sans-serif}
+main{width:min(22rem,88vw);text-align:center}strong{color:#ffbd65}
+h1{font-size:1.85rem;margin:.5rem 0 1.5rem}a{color:inherit;text-underline-offset:3px}
+.action{display:block;padding:.85rem;background:#303034;margin:.65rem 0;border-radius:.6rem;font-weight:600;text-decoration:none}
+#open{background:#ffbd65;color:#21180c}a:hover{filter:brightness(1.12)}p{margin-top:2rem;color:#c2bec6;font-size:.9rem}
+</style>
+<main><strong>DubMate Studio</strong><h1>Join room ${code}</h1>
+<a class="action" id="open" href="${link}">Open in DubMate Studio</a>
+<a class="action" href="/rooms/${code}/resolve">Join in browser</a>
+<p>Need the app? <a href="https://github.com/sylenthsnares/DubMate/releases/latest">Download DubMate Studio</a></p></main>
+<script>if (window.top === window.self) location.href = document.getElementById('open').href;</script></html>`, {
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -345,6 +369,11 @@ export default {
           app_version: entry.app_version,
           created_at: entry.created_at,
         }, 200);
+      }
+
+      if (resolveMatch[2] && request.headers.get("Accept")?.includes("text/html")
+          && /^[A-Z0-9-]{3,16}$/.test(matchedCode)) {
+        return invitePage(matchedCode);
       }
 
       // Otherwise, redirect the client to the host's tunnel, carrying the room code

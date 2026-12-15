@@ -126,6 +126,19 @@ test("GET /rooms/:code/resolve redirects to tunnel URL or returns JSON", async (
   assert.equal(resolveRes.headers.get("Location"), `https://stream.trycloudflare.com/?room=${code}`);
 
   // Test /join/:code alias
+  const invite = (path, accept = 'text/html') => worker.fetch(new Request(
+    'https://dubmate.bkaproductions.com' + path, { headers: { Accept: accept } }), env);
+  const path = '/join/' + code.replace('DUB-', '').toLowerCase();
+  const page = await invite(path);
+  assert.equal(page.status, 200);
+  const landing = await page.text();
+  assert.ok(landing.includes(`href="dubmate://join/${code}"`));
+  assert.match(landing, /location.href = document/);
+  assert.ok(landing.includes(`href="/rooms/${code}/resolve"`));
+  assert.doesNotMatch(landing, /trycloudflare/);
+  assert.equal((await invite('/rooms/' + code + '/resolve')).status, 302);
+  assert.equal((await (await invite(path, 'application/json')).json()).code, code);
+  assert.doesNotMatch(await (await invite('/join/EXPIRED')).text(), /dubmate:\/\//);
   const joinReq = new Request(`http://localhost:8787/join/${code.replace("DUB-", "")}`, { method: "GET" });
   const joinRes = await worker.fetch(joinReq, env);
   assert.equal(joinRes.status, 302);

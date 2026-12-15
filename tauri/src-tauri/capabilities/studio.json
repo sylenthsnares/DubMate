@@ -9,6 +9,7 @@
   },
   "permissions": [
     "allow-get-engine-port",
+    "allow-take-invite",
     "allow-trigger-start-sidecars",
     "allow-get-packbuilder-status",
     "allow-start-packbuilder-install",

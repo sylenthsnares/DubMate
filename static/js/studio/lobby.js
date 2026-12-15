@@ -462,7 +462,9 @@ export class LobbyMethods {
         // A registry entry pointing back at this page means the host no longer
         // has the room; jumping would reload this page forever.
         if (target && target.origin !== window.location.origin) {
-          await this.goToRoomPage(target, code);
+          const canonical = typeof data.code === 'string' && ROOM_CODE_RE.test(data.code)
+            ? data.code.toUpperCase() : code;
+          await this.goToRoomPage(target, canonical);
           return { navigated: true };
         }
       }

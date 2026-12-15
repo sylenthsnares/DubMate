@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod external;
+mod invites;
 mod mic_permission;
 mod packbuilder;
 mod paths;
@@ -18,9 +19,16 @@ use tauri::{Emitter, Manager};
 
 fn main() {
     tauri::Builder::default()
+        .manage(invites::Inbox::default())
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            invites::receive(app, args.iter().skip(1).map(String::as_str));
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(SharedState(Mutex::new(DubMateState::default())))
         .setup(|app| {
+            invites::setup(app.handle());
             // Members join rooms on the host's tunnel origin; don't ask for the mic again there.
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {
@@ -73,6 +81,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_engine_port,
+            invites::take_invite,
             get_last_failure,
             get_file_move,
             trigger_start_sidecars,
