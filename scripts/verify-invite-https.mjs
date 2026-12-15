@@ -25,15 +25,17 @@ const server = http.createServer(async (req,res)=>{
 });
 server.listen(0,'127.0.0.1');
 await once(server,'listening');
-const tunnel=spawn(process.argv[2],['tunnel','--no-autoupdate','--protocol','http2','--url','http://127.0.0.1:'+server.address().port],
-  {windowsHide:true,stdio:['ignore','ignore','pipe']});
+const tunnel=spawn(process.argv[2],['tunnel','--url','http://127.0.0.1:'+server.address().port],
+  {windowsHide:true,stdio:['ignore','pipe','pipe']});
 try {
   let log='';
   tunnel.stderr.on('data',chunk=>{log+=chunk;});
+  tunnel.stdout.on('data',chunk=>{log+=chunk;});
   for (let i=0;i<60&&!origin;i++) {
     await delay(500);
     origin=log.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0];
   }
+  if(!origin) console.log('Tunnel error',tunnel.exitCode,log.slice(-500));
   assert.ok(origin,'No temporary HTTPS endpoint');
   const created=await worker.fetch(new Request(origin+'/rooms/create',{method:'POST',
     body:JSON.stringify({code,tunnel_url:origin})}),env);
@@ -43,7 +45,17 @@ try {
   let ip;
   const get=async(path,accept='text/html')=>{
     // Avoid negative lookup caching while the new hostname propagates.
-    ip??=(await dns.resolve4(new URL(origin).hostname))[0];
+    const hostname = new URL(origin).hostname;
+    if(!ip) {
+      try { ip=(await dns.resolve4(hostname))[0]; }
+      catch(e) {
+        console.log('DNS error',e.code);
+        const lookup=await fetch('https://cloudflare-dns.com/dns-query?type=A&name='+hostname,
+          {headers:{accept:'application/dns-json'},signal:AbortSignal.timeout(6000)});
+        ip=(await lookup.json()).Answer?.find(row=>row.type===1)?.data;
+        if(!ip) throw e;
+      }
+    }
     return new Promise((resolve,reject)=>{
       https.get(origin+path,{family:4,lookup:(_,opts,cb)=>cb(null,ip,4),headers:{accept},signal:AbortSignal.timeout(8000)},res=>{
         let body='';
