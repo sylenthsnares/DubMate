@@ -6,6 +6,8 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {writeFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
+import dns from 'node:dns/promises';
+import https from 'node:https';
 
 const code = 'DUB-' + randomBytes(4).toString('hex').toUpperCase();
 const rows = new Map();
@@ -23,7 +25,7 @@ const server = http.createServer(async (req,res)=>{
 });
 server.listen(0,'127.0.0.1');
 await once(server,'listening');
-const tunnel=spawn(process.argv[2],['tunnel','--no-autoupdate','--url','http://127.0.0.1:'+server.address().port],
+const tunnel=spawn(process.argv[2],['tunnel','--no-autoupdate','--protocol','http2','--url','http://127.0.0.1:'+server.address().port],
   {windowsHide:true,stdio:['ignore','ignore','pipe']});
 try {
   let log='';
@@ -36,10 +38,24 @@ try {
   const created=await worker.fetch(new Request(origin+'/rooms/create',{method:'POST',
     body:JSON.stringify({code,tunnel_url:origin})}),env);
   assert.equal(created.status,201);
-  const get=(path,accept='text/html')=>fetch(origin+path,{headers:{accept},redirect:'manual',signal:AbortSignal.timeout(8000)});
+  for(let i=0;i<30&&!log.includes('Registered tunnel connection');i++) await delay(1000);
+  console.log('Registered',log.includes('Registered tunnel connection'),'exit',tunnel.exitCode);
+  let ip;
+  const get=async(path,accept='text/html')=>{
+    // Avoid negative lookup caching while the new hostname propagates.
+    ip??=(await dns.resolve4(new URL(origin).hostname))[0];
+    return new Promise((resolve,reject)=>{
+      https.get(origin+path,{family:4,lookup:(_,opts,cb)=>cb(null,ip,4),headers:{accept},signal:AbortSignal.timeout(8000)},res=>{
+        let body='';
+        res.on('data',chunk=>body+=chunk);
+        res.on('end',()=>resolve(new Response(body,{status:res.statusCode,headers:res.headers})));
+      }).on('error',reject);
+    });
+  };
   let page;
   for(let i=0;i<18;i++) {
-    page=await get('/join/'+code).catch(()=>null);
+    page=await get('/join/'+code).catch(e=>{console.log('HTTPS error',e.code,e.name);ip=undefined;return null});
+    if(page) console.log('HTTPS status',page.status);
     if(page?.ok) break;
     await delay(2000);
   }
