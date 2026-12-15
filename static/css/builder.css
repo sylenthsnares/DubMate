@@ -1902,6 +1902,21 @@ body.resizing-timeline * {
   background: var(--accent-red);
 }
 
+.cue-review {
+  flex: none;
+  align-self: center;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-amber);
+  border: 1px solid currentColor;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cue-review:hover, .cue-review:focus-visible { text-decoration: underline; }
+
 .cue-nonverbal-badge {
   flex-shrink: 0;
   margin-top: 6px;

@@ -130,17 +130,14 @@ NOTE This is a test subtitle file
         self.assertEqual(segments[1]["character"], "Mikasa")
 
     def test_03_speaker_turn_heuristics(self):
-        """Tests turn-taking heuristic assignment when no character names are present."""
+        """Pauses alone cannot identify a speaker."""
         raw_segments = [
             {"start": 1.0, "end": 2.0, "text": "Line 1", "character": "Actor"},
             {"start": 2.2, "end": 3.0, "text": "Line 2 (rapid response)", "character": "Actor"},
             {"start": 5.5, "end": 6.5, "text": "Line 3 (after gap)", "character": "Actor"},
         ]
         assigned = pack_builder.assign_speakers_to_segments(raw_segments)
-        self.assertEqual(assigned[0]["character"], "Speaker 1")
-        self.assertEqual(assigned[1]["character"], "Speaker 1")
-        # Line 3 has > 1.5s gap, switches speaker
-        self.assertEqual(assigned[2]["character"], "Speaker 2")
+        self.assertTrue(all(s["character"] == "Actor" and s["speaker_review"] for s in assigned))
 
     def test_04_audio_line_slicing_and_naming(self):
         """Tests audio slicing with exact DubMate/DubStage filename timestamp encoding."""
@@ -850,7 +847,8 @@ NOTE This is a test subtitle file
             calls.append("nonverbal")
             return segments + [dict(grunt)]
 
-        def fake_detect(vocals_wav, on_progress=None, cancel=None):
+        def fake_detect(vocals_wav, on_progress=None, cancel=None, speaker_count=-1):
+            self.assertEqual(speaker_count, 2)
             calls.append(("detect", vocals_wav))
             on_progress(0.88, "Downloading speaker detection (about 35 MB, first time only)")
             statuses.append((progress_ref[0].status, progress_ref[0].message))
@@ -881,7 +879,7 @@ NOTE This is a test subtitle file
                 session.update(extra)
                 progress_ref[0] = session["progress"]
                 BUILDER_SESSIONS[session_id] = session
-                builder_api._run_builder_pipeline_sync(session_id)
+                builder_api._run_builder_pipeline_sync(session_id, payload={"speaker_count": 2})
                 return session["progress"]
 
             vocals = os.path.join(self.tmp_dir, "stems", "vocals.wav")
@@ -1164,7 +1162,7 @@ NOTE This is a test subtitle file
             self.assertIsNone(pack_builder._addon_dir())
             turns, notice = pack_builder.detect_speaker_turns(os.path.join(self.tmp_dir, "vocals.wav"))
             self.assertIsNone(turns)
-            self.assertEqual(notice, "Speaker detection isn't installed, so speakers were guessed from pauses. "
+            self.assertEqual(notice, "Speaker detection isn't installed, so unidentified lines need review. "
                                      "To add it, run update.bat (Windows) or update.sh (macOS and Linux), "
                                      "then restart DubMate.")
             self.assertEqual(runs, [])
@@ -1200,7 +1198,7 @@ NOTE This is a test subtitle file
             sys.modules["sherpa_onnx"] = None  # import fails; restored by the slot patch
             turns, notice = pack_builder.detect_speaker_turns(os.path.join(self.tmp_dir, "vocals.wav"))
             self.assertIsNone(turns)
-            self.assertEqual(notice, "Speaker detection isn't installed, so speakers were guessed from pauses. "
+            self.assertEqual(notice, "Speaker detection isn't installed, so unidentified lines need review. "
                                      "To add it, remove Pack Builder in Audio settings, then run the DubMate "
                                      "installer again and tick Pack Builder.")
             self.assertEqual(runs, [])
@@ -1235,6 +1233,9 @@ NOTE This is a test subtitle file
             self.assertEqual((config.min_duration_on, config.min_duration_off), (0.3, 0.5))
             self.assertEqual(str(script["samples"].dtype), "float32")
             self.assertEqual(script["callbacks"], [0, 0])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pack_builder._speaker_turns_child("x.wav", folder, 3)
+            self.assertEqual(script["config"].clustering.num_clusters, 3)
 
             # No package in the child: its own exit code, so the parent can say how to add it.
             sys.modules["sherpa_onnx"] = None
@@ -1320,7 +1321,7 @@ NOTE This is a test subtitle file
             cmd, kwargs = calls[-1]
             self.assertEqual(cmd[:2], [sys.executable, "-c"])
             self.assertIn("import pack_builder", cmd[2])
-            self.assertEqual(cmd[4:], [wav, folder])
+            self.assertEqual(cmd[4:], [wav, folder, "-1"])
             child_path = json.loads(cmd[3])
             self.assertEqual(child_path[0], pack_builder.BASE_DIR)
             for p in sys.path:  # the engine's own path, add-on folder included, in order
@@ -1429,33 +1430,75 @@ NOTE This is a test subtitle file
         # Only the child loaded it; this process never did.
         self.assertFalse(any((getattr(m, "__file__", None) or "").startswith(fake_dir) for m in list(sys.modules.values())))
 
+    def test_whisper_alignment(self):
+        from unittest.mock import patch, Mock
+        model = Mock()
+        words = [{"start": 0, "end": 1, "word": " Hi"}, {"start": 1, "end": 2, "word": " there"}]
+        model.transcribe.return_value = {"segments": [
+            {"start": 0, "end": 2, "text": "Hi there", "words": words},
+            {"start": 0, "end": 2, "text": "Hi there again", "words": words},
+        ]}
+        with patch.dict("sys.modules", {"whisper": Mock()}), \
+             patch.object(pack_builder, "detect_torch_and_cuda", return_value=(True, False, "cpu")), \
+             patch.object(pack_builder, "get_whisper_model", return_value=model):
+            segments = pack_builder.transcribe_audio("voices.wav")
+        self.assertTrue(model.transcribe.call_args.kwargs["word_timestamps"])
+        out = pack_builder.assign_speakers_to_segments(segments, [(0, 1, 1), (1, 2, 2)])
+        self.assertEqual([s["text"] for s in out], ["Hi", "there", "Hi there again"])
+
+    def test_word_turns_and_anchors(self):
+        line = {"start": 0, "end": 2, "text": "Hi. Yes!", "character": "Actor",
+                "_words": [{"start": 0, "end": 1, "word": "Hi."},
+                           {"start": 1, "end": 2, "word": " Yes!"}]}
+        named = {"start": 3, "end": 4, "text": "Hey", "character": "Kai"}
+        turns = [(0, 1, 4), (1, 2, 8), (3, 4, 4)]
+        result = pack_builder.assign_speakers_to_segments([line, named], turns)
+        self.assertEqual([(s["text"], s["character"]) for s in result],
+                         [("Hi.", "Kai"), ("Yes!", "Speaker 1"), ("Hey", "Kai")])
+        self.assertTrue(all("_words" not in s for s in result))
+        result = pack_builder.assign_speakers_to_segments([line], [(0, 2, 4), (0, 2, 8)])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["character"], "Actor")
+        self.assertIn("speaker_review", result[0])
+        result = pack_builder.assign_speakers_to_segments(
+            [line, named, dict(named, character="Jay")], turns)
+        self.assertEqual(result[0]["character"], "Actor")
+        self.assertIn("speaker_review", result[0])
+
+    def test_fragmented_voice_vote(self):
+        line = {"start": 0, "end": 2, "text": "Hi", "character": "Actor"}
+        turns = [(0, .6, 1), (.6, 1.1, 2), (1.1, 1.6, 1), (1.6, 2, 1)]
+        self.assertEqual(pack_builder.assign_speakers_to_segments([line], turns)[0]["character"], "Speaker 1")
+        result = pack_builder.assign_speakers_to_segments([line], [(0, .4, 1)] * 5)
+        self.assertEqual(result[0]["character"], "Actor")
+
     def test_24_assign_speakers_from_turns(self):
-        """Lines take the voice they overlap most, then a near turn, then the previous line; names follow first appearance."""
+        """Lines take the voice they overlap most, or stay unassigned; names follow first appearance."""
         turns = [(0.0, 2.0, 7), (2.5, 4.0, 3), (10.0, 12.0, 7), (13.5, 15.0, 5)]
         segs = [
             {"start": 0.5, "end": 1.5, "text": "a", "character": "Actor"},    # overlaps 7
             {"start": 1.8, "end": 3.9, "text": "b", "character": "Actor"},    # overlaps 7 by 0.2, 3 by 1.4
-            {"start": 7.5, "end": 7.8, "text": "", "character": "", "nonverbal": True},  # nothing within 1 s: previous (3)
+            {"start": 7.5, "end": 7.8, "text": "", "character": "", "nonverbal": True},  # no overlap
             {"start": 10.5, "end": 11.0, "text": "d", "character": "Actor"},  # overlaps 7
             {"start": 13.0, "end": 13.2, "text": "e", "character": "Actor"},  # 0.3 s from 5, 1.0 s from 7
         ]
         out = pack_builder.assign_speakers_to_segments(segs, turns)
         self.assertEqual([s["character"] for s in out],
-                         ["Speaker 1", "Speaker 2", "Speaker 2", "Speaker 1", "Speaker 3"])
+                         ["Speaker 1", "Speaker 2", "Actor", "Speaker 1", "Actor"])
 
-        # The first line with no overlap and nothing near takes the nearest turn.
+        # The first line with no overlap and nothing near stays unassigned.
         first = [{"start": 0.0, "end": 0.5, "text": "x", "character": "Actor"},
                  {"start": 8.2, "end": 8.8, "text": "y", "character": "Actor"}]
         out = pack_builder.assign_speakers_to_segments(first, [(5.0, 6.0, 4), (8.0, 9.0, 2)])
-        self.assertEqual([s["character"] for s in out], ["Speaker 1", "Speaker 2"])
+        self.assertEqual([s["character"] for s in out], ["Actor", "Speaker 1"])
 
-        # Named characters are kept; no turns keeps the pause guess.
+        # Named characters are kept; no turns leaves lines unassigned.
         named = [{"start": 0.5, "end": 1.5, "text": "a", "character": "Levi"}]
         self.assertEqual(pack_builder.assign_speakers_to_segments(named, turns)[0]["character"], "Levi")
         guess = [{"start": 1.0, "end": 2.0, "text": "1", "character": "Actor"},
                  {"start": 5.5, "end": 6.5, "text": "2", "character": "Actor"}]
         self.assertEqual([s["character"] for s in pack_builder.assign_speakers_to_segments(guess, [])],
-                         ["Speaker 1", "Speaker 2"])
+                         ["Actor", "Actor"])
 
 
 SRT_THREE = ("1\n00:00:01,000 --> 00:00:02,000\n[Levi] Move.\n\n"
@@ -1629,13 +1672,15 @@ class TestBuilderCapabilitiesAndRuns(unittest.TestCase):
                           files={"file": ("scene.srt", io.BytesIO(SRT_THREE.encode("utf-8")), "text/plain")})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(session["subtitle_segments"]), 3)
+        for invalid in (True, 0, 17, 1.5, "2", None):
+            self.assertEqual(client.post(f"/api/builder/{sid}/process", json={"speaker_count": invalid}).status_code, 400)
 
         self.api._run_builder_pipeline_sync(sid)
         progress = session["progress"]
         self.assertEqual(progress.status, "transcribed")
         self.assertNotIn("transcribe", calls)
-        self.assertNotIn("detect", calls, "the subtitles named the speakers")
-        self.assertEqual(progress.to_dict()["skipped"], ["transcription", "speakers"])
+        self.assertIn("detect", calls, "one subtitle is unnamed")
+        self.assertEqual(progress.to_dict()["skipped"], ["transcription"])
         self.assertEqual([s["character"] for s in session["subtitle_segments"]], ["Levi", "Kenny", "Actor"],
                          "the run doesn't change the stored subtitles")
 

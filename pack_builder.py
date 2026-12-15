@@ -19,6 +19,7 @@ import hashlib
 import threading
 import importlib.util
 import subprocess
+from bisect import bisect_right
 from typing import Dict, List, Optional, Tuple, Any
 
 import numpy as np
@@ -791,6 +792,7 @@ def transcribe_audio(audio_wav: str, model_size: str = "base", language: Optiona
         model = get_whisper_model(model_size, device=device)
         transcribe_opts, is_romaji_req = _whisper_options(device, language, romanize)
 
+        transcribe_opts["word_timestamps"] = True
         result = model.transcribe(audio_wav, **transcribe_opts)
         raw_segments = result.get("segments", [])
         
@@ -812,6 +814,10 @@ def transcribe_audio(audio_wav: str, model_size: str = "base", language: Optiona
                 "text": text,
                 "character": "Actor"
             })
+            # Never discard transcript text if the alignment omitted a word.
+            if s.get("words") and "".join(w.get("word", "") for w in s["words"]).strip() == s["text"].strip():
+                segments[-1]["_words"] = s["words"]
+                segments[-1]["_romaji"] = is_romaji_req
 
         print(f"[PackBuilder] Whisper detected {len(segments)} dialogue lines on {device.upper()}.")
         return segments
@@ -1031,16 +1037,16 @@ SPEAKER_MODELS = (
 )
 # The package comes with the Pack Builder (requirements_builder.txt); the engine never installs it.
 SPEAKER_NOTICE_NOT_INSTALLED_DESKTOP = (
-    "Speaker detection isn't installed, so speakers were guessed from pauses. To add it, remove "
+    "Speaker detection isn't installed, so unidentified lines need review. To add it, remove "
     "Pack Builder in Audio settings, then run the DubMate installer again and tick Pack Builder."
 )
 SPEAKER_NOTICE_NOT_INSTALLED_SOURCE = (
-    "Speaker detection isn't installed, so speakers were guessed from pauses. To add it, run "
+    "Speaker detection isn't installed, so unidentified lines need review. To add it, run "
     "update.bat (Windows) or update.sh (macOS and Linux), then restart DubMate."
 )
-SPEAKER_NOTICE_NO_DOWNLOAD = "Couldn't download speaker detection, so speakers were guessed from pauses. Check who says each line."
-SPEAKER_NOTICE_NO_VOICES = "Speaker detection couldn't tell the voices apart, so speakers were guessed from pauses. Check who says each line."
-SPEAKER_NOTICE_FAILED = "Speaker detection couldn't run, so speakers were guessed from pauses. Check who says each line."
+SPEAKER_NOTICE_NO_DOWNLOAD = "Couldn't download speaker detection, so unidentified lines need review. Check who says each line."
+SPEAKER_NOTICE_NO_VOICES = "Speaker detection couldn't tell the voices apart, so unidentified lines need review. Check who says each line."
+SPEAKER_NOTICE_FAILED = "Speaker detection couldn't run, so unidentified lines need review. Check who says each line."
 SPEAKER_DOWNLOAD_MESSAGE = "Downloading speaker detection (about 35 MB, first time only)"
 
 _SPEAKER_LOCK = threading.Lock()
@@ -1151,7 +1157,7 @@ def _ensure_speaker_models(on_progress=None) -> bool:
 
 # Speaker detection runs in a child Python process. Demucs (torch) and onnxruntime each ship
 # their own OpenMP runtime, and loading both into one process can abort it on macOS, which no
-# try/except can catch. A crashed, stuck or garbled child only costs the speaker guess.
+# try/except can catch. A crashed, stuck or garbled child only skips speaker detection.
 SPEAKER_TIMEOUT_S = 1800          # scenes are at most 30 minutes; detection takes a few on CPU
 _SPEAKER_EXIT_NOT_INSTALLED = 3
 _SPEAKER_PROGRESS_PREFIX = "DUBMATE_SPEAKER_PROGRESS "
@@ -1164,7 +1170,7 @@ _SPEAKER_CHILD_BOOT = (
     "paths = json.loads(sys.argv[1]); "
     "sys.path[:] = paths + [p for p in sys.path if p not in paths]; "
     "import pack_builder; "
-    "sys.exit(pack_builder._speaker_turns_child(sys.argv[2], sys.argv[3]))"
+    "sys.exit(pack_builder._speaker_turns_child(sys.argv[2], sys.argv[3], int(sys.argv[4])))"
 )
 
 
@@ -1178,7 +1184,7 @@ def _speaker_package_present() -> bool:
         return False
 
 
-def _speaker_turns_child(vocals_wav: str, folder: str) -> int:
+def _speaker_turns_child(vocals_wav: str, folder: str, speaker_count: int = -1) -> int:
     """
     Entry point of the speaker detection child process. Prints progress lines, then one line
     of JSON turns [[start, end, speaker_id], ...], each with its own prefix, to stdout.
@@ -1199,7 +1205,7 @@ def _speaker_turns_child(vocals_wav: str, folder: str) -> int:
             ),
         ),
         embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=os.path.join(folder, SPEAKER_MODELS[2][0])),
-        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=SPEAKER_CLUSTER_THRESHOLD),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=speaker_count, threshold=SPEAKER_CLUSTER_THRESHOLD),
         min_duration_on=0.3,
         min_duration_off=0.5,
     )
@@ -1221,7 +1227,7 @@ def _speaker_turns_child(vocals_wav: str, folder: str) -> int:
 
 
 def _run_speaker_child(vocals_wav: str, folder: str, on_progress=None,
-                       cancel: Optional[threading.Event] = None) -> Tuple[Optional[List[Tuple[float, float, int]]], str]:
+                       cancel: Optional[threading.Event] = None, speaker_count: int = -1) -> Tuple[Optional[List[Tuple[float, float, int]]], str]:
     """
     Runs _speaker_turns_child in the same interpreter and returns (turns, notice) like
     detect_speaker_turns. A non-zero exit (a native abort included), a timeout, or output
@@ -1230,7 +1236,7 @@ def _run_speaker_child(vocals_wav: str, folder: str, on_progress=None,
     """
     paths = [BASE_DIR] + [os.path.abspath(p) if p else os.getcwd() for p in sys.path]
     paths = list(dict.fromkeys(paths))
-    cmd = [sys.executable, "-c", _SPEAKER_CHILD_BOOT, json.dumps(paths), vocals_wav, folder]
+    cmd = [sys.executable, "-c", _SPEAKER_CHILD_BOOT, json.dumps(paths), vocals_wav, folder, str(speaker_count)]
     try:
         # stderr joins stdout, so native log lines can never fill a pipe nobody reads.
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1286,18 +1292,18 @@ def _run_speaker_child(vocals_wav: str, folder: str, on_progress=None,
     if cancelled.is_set():
         raise BuildCancelled()
     if timed_out.is_set():
-        print(f"[PackBuilder] Speaker detection took longer than {SPEAKER_TIMEOUT_S} s, guessing from pauses.")
+        print(f"[PackBuilder] Speaker detection took longer than {SPEAKER_TIMEOUT_S} s, leaving unidentified lines for review.")
         return None, SPEAKER_NOTICE_FAILED
     if code == _SPEAKER_EXIT_NOT_INSTALLED:
         return None, _speaker_not_installed_notice()
     if code != 0 or turns_json is None:
         detail = "\n".join(tail)
-        print(f"[PackBuilder] Speaker detection failed (exit {code}), guessing from pauses.\n{detail}")
+        print(f"[PackBuilder] Speaker detection failed (exit {code}), leaving unidentified lines for review.\n{detail}")
         return None, SPEAKER_NOTICE_FAILED
     try:
         turns = sorted((float(a), float(b), int(c)) for a, b, c in json.loads(turns_json))
     except (ValueError, TypeError) as ex:
-        print(f"[PackBuilder] Speaker detection returned unreadable turns, guessing from pauses: {ex}")
+        print(f"[PackBuilder] Speaker detection returned unreadable turns, leaving unidentified lines for review: {ex}")
         return None, SPEAKER_NOTICE_FAILED
     if not turns:
         return None, SPEAKER_NOTICE_NO_VOICES
@@ -1306,10 +1312,10 @@ def _run_speaker_child(vocals_wav: str, folder: str, on_progress=None,
 
 
 def detect_speaker_turns(vocals_wav: str, on_progress=None,
-                         cancel: Optional[threading.Event] = None) -> Tuple[Optional[List[Tuple[float, float, int]]], str]:
+                         cancel: Optional[threading.Event] = None, speaker_count: int = -1) -> Tuple[Optional[List[Tuple[float, float, int]]], str]:
     """
     Finds who speaks when on the voice stem: ([(start, end, speaker_id), ...] by start, "").
-    On any failure the turns are None and the notice says speakers were guessed from pauses.
+    On any failure the turns are None and the notice says unidentified lines need review.
     on_progress(fraction, message) runs 0.88-0.90 while downloading (first time only, with
     the download message) and 0.90-0.98 while detecting (message "").
     The models download here; detection itself runs in a child process (_run_speaker_child).
@@ -1325,68 +1331,123 @@ def detect_speaker_turns(vocals_wav: str, on_progress=None,
 
         if on_progress:
             on_progress(0.90, "")
-        return _run_speaker_child(vocals_wav, _speaker_models_dir(), on_progress, cancel)
+        return _run_speaker_child(vocals_wav, _speaker_models_dir(), on_progress, cancel, speaker_count)
     except BuildCancelled:
         raise
     except Exception as ex:
-        print(f"[PackBuilder] Speaker detection failed, guessing from pauses: {ex}")
+        print(f"[PackBuilder] Speaker detection failed, leaving unidentified lines for review: {ex}")
         return None, SPEAKER_NOTICE_FAILED
 
 
-def _turn_speaker(start: float, end: float, turns: List[Tuple[float, float, int]], previous: Optional[int]) -> int:
-    """Largest overlap, else the nearest turn within 1 s, else the previous line's speaker, else the nearest turn."""
-    best, best_overlap = None, 0.0
-    for t_start, t_end, speaker in turns:
-        overlap = min(end, t_end) - max(start, t_start)
-        if overlap > best_overlap:
-            best, best_overlap = speaker, overlap
-    if best is not None:
-        return best
-    gap = lambda t: max(t[0] - end, start - t[1], 0.0)
-    nearest = min(turns, key=gap)
-    if gap(nearest) <= 1.0 or previous is None:
-        return nearest[2]
-    return previous
+def _voice_vote(start, end, turns):
+    """Sum distinct voiced seconds per cluster, including fragmented turns."""
+    coverage, last = {}, {}
+    for left, right, voice in turns:
+        if left >= end:
+            break
+        left = max(start, left, last.get(voice, start))
+        right = min(end, right)
+        if right > left:
+            coverage[voice] = coverage.get(voice, 0) + right - left
+            last[voice] = right
+    if not coverage:
+        return None, "No voice detected here"
+    voice = max(coverage, key=coverage.get)
+    best = coverage[voice]
+    if best < (end - start) * 0.5:
+        return None, "Too little speech to identify the voice"
+    if best < sum(coverage.values()) * 0.7:
+        return None, "Multiple voices in this line"
+    return voice, ""
+
+
+def _split_dialogue(segment, turns):
+    """Split only complete Whisper word sequences with sustained voice changes."""
+    line = dict(segment)
+    words = line.pop("_words", None)
+    romanize = line.pop("_romaji", False)
+    if not words or not turns or line.get("character") not in ("Actor", "", None):
+        return [line]
+    groups = []
+    previous = line["start"]
+    for word in words:
+        start, end = word["start"], word["end"]
+        if start < previous or end < start or end > line["end"] or not word["word"].strip():
+            return [line]
+        previous = end
+        voice, _ = _voice_vote(start, end, turns)
+        if voice is None:
+            return [line]
+        if not groups or groups[-1][0] != voice:
+            groups.append((voice, []))
+        groups[-1][1].append(word)
+    if len(groups) < 2:
+        return [line]
+    result = []
+    for _, run in groups:
+        start, end = run[0]["start"], run[-1]["end"]
+        if end - start < 0.35:
+            return [line]
+        text = "".join(w["word"] for w in run).strip()
+        if romanize:
+            text = to_romaji(text) or text
+        result.append(dict(line, start=start, end=end, text=text))
+    return result
 
 
 def assign_speakers_to_segments(segments: List[Dict[str, Any]], turns: Optional[List[Tuple[float, float, int]]] = None) -> List[Dict[str, Any]]:
-    """
-    Names the speakers when the subtitles didn't. With detected speaker turns each line
-    takes the voice it overlaps most; without them speakers alternate on pauses over 1.5 s.
-    Either way the names are "Speaker 1", "Speaker 2", ... and a person corrects them.
-    """
-    if not segments:
-        return []
+    """Keep supplied names. Only transfer names supported by unambiguous speech."""
+    turns = sorted(turns or [])
+    # Index the latest end seen so long scenes don't rescan every preceding
+    # turn for every word. Prefix maxima keep overlapping turns in the window.
+    ends = []
+    for _, end, _ in turns:
+        ends.append(max(ends[-1], end) if ends else end)
+    lines, votes = [], []
+    for seg in segments:
+        first = bisect_right(ends, seg["start"])
+        last = first
+        while last < len(turns) and turns[last][0] < seg["end"]:
+            last += 1
+        local = turns[first:last]
+        for part in _split_dialogue(seg, local):
+            lines.append(part)
+            votes.append(_voice_vote(part["start"], part["end"], local))
+    anchors, reserved = {}, set()
+    for line, (voice, _) in zip(lines, votes):
+        name = line.get("character")
+        if name and name != "Actor":
+            reserved.add(name)
+            if voice is not None and not line.get("nonverbal") and line["end"] - line["start"] >= 0.5:
+                anchors.setdefault(voice, set()).add(name)
 
-    distinct_chars = {s.get("character") for s in segments if s.get("character") and s.get("character") != "Actor"}
-    if distinct_chars:
-        return segments
-
-    if turns:
-        names: Dict[int, str] = {}
-        previous = None
-        for seg in segments:
-            start = float(seg["start"])
-            end = max(start, float(seg.get("end", start)))
-            previous = _turn_speaker(start, end, turns, previous)
-            if previous not in names:
-                names[previous] = f"Speaker {len(names) + 1}"
-            seg["character"] = names[previous]
-        return segments
-
-    current_speaker_idx = 1
-    num_speakers = 2
-
-    for i, seg in enumerate(segments):
-        if i > 0:
-            prev_end = segments[i - 1]["start"] + max(0.5, segments[i - 1].get("end", 0.0) - segments[i - 1]["start"])
-            curr_start = seg["start"]
-            gap = curr_start - prev_end
-            if gap > 1.5:
-                current_speaker_idx = (current_speaker_idx % num_speakers) + 1
-        seg["character"] = f"Speaker {current_speaker_idx}"
-
-    return segments
+    names = {}
+    number = 1
+    for line, (voice, reason) in zip(lines, votes):
+        if line.get("character") not in (None, "", "Actor"):
+            continue
+        labels = anchors.get(voice, set())
+        if len(labels) > 1:
+            voice, reason = None, "Subtitles give this voice different names"
+        if voice is None:
+            line["character"] = "Actor"
+        else:
+            if voice not in names:
+                if labels:
+                    names[voice] = next(iter(labels))
+                else:
+                    while f"Speaker {number}" in reserved:
+                        number += 1
+                    names[voice] = f"Speaker {number}"
+                    number += 1
+            line["character"] = names[voice]
+            if line.get("nonverbal"):
+                reason = "Sound without words"
+            elif line["end"] - line["start"] < 0.5:
+                reason = "Short line"
+        if reason:
+            line["speaker_review"] = reason
+    return lines
 
 
 def slice_audio_lines(

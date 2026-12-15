@@ -494,6 +494,11 @@ async function startProcessing(opts = {}) {
 
   // 13. Processing without lines: writing out the lines and detecting speakers read Skipped from the start.
   {
+    const b = await startProcessing({ before: b => { b.$('speaker-count').value = '3'; } });
+    check(JSON.parse(b.processPosts()[0].body).speaker_count === 3, "sends the selected voice count");
+    b.w.close();
+  }
+  {
     const b = await startProcessing({ caps: { ...ALL, transcription: false } });
     const body = JSON.parse(b.processPosts()[0].body);
     check(body.transcribe === false, "with neither transcription nor subtitles, /process is sent transcribe:false");

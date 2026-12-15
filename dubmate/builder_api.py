@@ -439,9 +439,8 @@ def _run_pipeline_stages(session: Dict[str, Any], progress: "pack_builder.BuildP
     if from_whisper and session.get("voices_separated"):
         segments = pack_builder.add_nonverbal_segments(segments, session["vocals_path"], session.get("duration", 0))
 
-    # Step 4: who speaks (88% -> 98%). Only when the subtitles named nobody, so
-    # named subtitles never trigger the first-time download.
-    named = any(s.get("character") and s.get("character") != "Actor" for s in segments)
+    # Named lines anchor the remaining voices. Fully labelled scripts need no model.
+    named = all(s.get("character") and s.get("character") != "Actor" for s in segments)
     if segments and not named:
         step("detecting_speakers", 0.88, "Detecting who speaks", "speakers")
 
@@ -449,7 +448,8 @@ def _run_pipeline_stages(session: Dict[str, Any], progress: "pack_builder.BuildP
             if not cancel.is_set():
                 progress.update("detecting_speakers", fraction, message or "Detecting who speaks", stage="speakers")
 
-        turns, notice = pack_builder.detect_speaker_turns(session["vocals_path"], on_progress=_on_speaker_progress, cancel=cancel)
+        turns, notice = pack_builder.detect_speaker_turns(session["vocals_path"], on_progress=_on_speaker_progress,
+                                                           cancel=cancel, speaker_count=payload.get("speaker_count", -1))
         if notice:
             progress.warning = f"{progress.warning} {notice}" if progress.warning else notice
         segments = pack_builder.assign_speakers_to_segments(segments, turns)
@@ -477,6 +477,9 @@ async def builder_start_processing(session_id: str, payload: Optional[Dict[str, 
     payload = payload or {}
     language = payload.get("language")
     whisper_model = payload.get("whisper_model", "base")
+    count = payload.get("speaker_count")
+    if "speaker_count" in payload and (type(count) is not int or not 1 <= count <= 16):
+        raise HTTPException(status_code=400, detail="Choose Auto or 1 to 16 speaking characters.")
 
     progress: pack_builder.BuildProgress = session["progress"]
     # A fresh cancel flag for this run. A cancelled run that is still finishing its
@@ -630,6 +633,8 @@ async def builder_update_segments(session_id: str, payload: Dict[str, Any]):
             }
             if s.get("nonverbal"):
                 seg["nonverbal"] = True
+            if isinstance(s.get("speaker_review"), str) and s["speaker_review"]:
+                seg["speaker_review"] = s["speaker_review"][:120]
             valid_segments.append(seg)
         except (ValueError, KeyError, TypeError):
             continue

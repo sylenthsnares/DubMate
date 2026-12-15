@@ -1481,6 +1481,8 @@ export class PackBuilderApp {
   async requestProcessing(run) {
     const lang = this.selectTranscribeLang.value;
     const body = { language: lang, whisper_model: 'base' };
+    const count = document.getElementById('speaker-count')?.value;
+    if (count && this.willWriteLines()) body.speaker_count = Number(count);
     if (!this.willWriteLines()) body.transcribe = false;
     // Without transcription or subtitles, those two stages read Skipped from the start.
     this.runSkipped = body.transcribe === false ? ['transcription', 'speakers'] : [];
@@ -2249,6 +2251,7 @@ export class PackBuilderApp {
     const text = seg.text || '';
     const name = escapeHtml(seg.character);
     const field = selected ? '' : ' tabindex="-1"';
+    const review = seg.speaker_review ? `<button type="button" class="cue-review" data-tip="${escapeHtml(seg.speaker_review)}. Click to confirm this character." aria-label="Confirm character. ${escapeHtml(seg.speaker_review)}">Review</button>` : '';
     const noWords = seg.nonverbal
       ? `<span class="cue-nonverbal-badge" data-tip="A grunt, laugh or other sound without words. Record it like any other line."${text.trim() ? ' hidden' : ''}>No words</span>`
       : '';
@@ -2258,7 +2261,7 @@ export class PackBuilderApp {
       + `<span class="cue-dot" style="background: ${this.getCharacterColor(seg.character)};"></span>`
       + `<span class="cue-number" aria-hidden="true">${idx + 1}</span>`
       + `<select class="form-input cue-char-select" aria-label="Character"${field}><option value="${name}" selected>${name}</option></select>`
-      + `<div class="cue-text-cell">${noWords}<textarea class="form-input cue-text-input" rows="1" aria-label="Line text"${field} placeholder="${seg.nonverbal ? 'No words. Type a cue like (laughs) if you want.' : 'Line text'}">${escapeHtml(text)}</textarea></div>`
+      + `<div class="cue-text-cell">${review}${noWords}<textarea class="form-input cue-text-input" rows="1" aria-label="Line text"${field} placeholder="${seg.nonverbal ? 'No words. Type a cue like (laughs) if you want.' : 'Line text'}">${escapeHtml(text)}</textarea></div>`
       + '<div class="cue-actions">'
       + action('btn-preview-cue', 'Play this line', ICON_PLAY)
       + (canTranscribe ? action('btn-whisper-cue', 'Fill in this line&#39;s text from the audio', ICON_MIC) : '')
@@ -2340,7 +2343,13 @@ export class PackBuilderApp {
       const btn = e.target.closest('button');
       if (btn) {
         const textInput = row.querySelector('.cue-text-input');
-        if (btn.classList.contains('btn-preview-cue')) this.previewSegmentAudio(idx);
+        if (btn.classList.contains('cue-review')) {
+          this.pushUndo();
+          delete this.segments[idx].speaker_review;
+          this.syncSegmentsToServer();
+          btn.remove();
+          row.querySelector('.cue-char-select').focus();
+        } else if (btn.classList.contains('btn-preview-cue')) this.previewSegmentAudio(idx);
         else if (btn.classList.contains('btn-whisper-cue')) this.transcribeSingleSegment(idx, btn, textInput);
         else if (btn.classList.contains('btn-romaji-cue')) this.romanizeSingleSegment(idx, btn, textInput);
         else if (btn.classList.contains('btn-delete-cue')) this.deleteSegment(idx);
@@ -2431,9 +2440,11 @@ export class PackBuilderApp {
     if (name === seg.character) return;
     this.pushUndo();
     seg.character = name;
+    delete seg.speaker_review;
     const color = this.getCharacterColor(name);
     const row = document.getElementById(`cue-card-${idx}`);
     if (row) {
+      row.querySelector('.cue-review')?.remove();
       row.querySelector('.cue-dot').style.background = color;
       row.setAttribute('aria-label', this.rowLabel(seg, idx));
     }

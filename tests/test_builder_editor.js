@@ -399,8 +399,8 @@ async function bootEditor(transcribed = { segments: [{ start: 1, end: 2, text: "
 
   // (g) the speaker detection stage, and its notice after the separation notice.
   {
-    const notice = "Speaker detection isn't installed, so speakers were guessed from pauses. To add it, remove Pack Builder in Audio settings, then run the DubMate installer again and tick Pack Builder.";
-    const ed = await bootEditor({ warning: "Basic separation. " + notice, segments: [{ start: 1, end: 2, text: "Hi", character: "Speaker 1" }] },
+    const notice = "Speaker detection isn't installed, so unidentified lines need review. To add it, remove Pack Builder in Audio settings, then run the DubMate installer again and tick Pack Builder.";
+    const ed = await bootEditor({ warning: "Basic separation. " + notice, segments: [{ start: 1, end: 2, text: "Hi", character: "Actor", speaker_review: "Short line" }] },
       (w, send) => {
         const stage = (id) => w.document.getElementById(id).classList.contains("active");
         send({ status: "transcribing", progress: 0.7, message: "Writing out the dialogue" });
@@ -411,6 +411,10 @@ async function bootEditor(transcribed = { segments: [{ start: 1, end: 2, text: "
         check((typeof el.innerText === "string" ? el.innerText : el.textContent) === "Detecting who speaks", "the stage message shows while detecting");
       });
     check(ed.doc.getElementById("editor-notice").textContent === "Basic separation. " + notice, "the speaker notice shows in #editor-notice");
+    const review = ed.doc.querySelector('.cue-review');
+    check(review?.getAttribute('aria-label').includes('Short line'), 'explains uncertain voice');
+    review.click();
+    check(!ed.doc.querySelector('.cue-review'), 'confirming a voice clears its flag');
     ed.w.close();
   }
 
