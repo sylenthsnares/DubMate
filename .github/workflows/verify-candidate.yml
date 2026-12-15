@@ -1,0 +1,31 @@
+name: Verify Windows candidate
+on:
+  push:
+    branches: [codex/verify-windows-12e1abb]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check candidate identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api repos/$env:GITHUB_REPOSITORY/actions/runs/49630983949 | ConvertFrom-Json
+          if ($run.head_sha -ne '12e1abb06ab07f2f0c30834a1fbabdbd62ad5d80' -or $run.path -ne '.github/workflows/release.yml') { throw 'Wrong build' }
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49630983949
+          name: installer-windows-latest-v2.0.0
+          path: candidate
+      - name: Test installation, protocol, embedded media, startup and retention
+        env:
+          CHECK_RUNNER_TYPE: ${{ runner.environment }}
+        run: ./scripts/test-candidate.ps1
